@@ -1083,6 +1083,37 @@ fn a_small_folder_count_matches_its_list() {
     );
 }
 
+/// Inbox count starts from placements and then drops anything in a bin.
+/// Collecting the binned ids once has to agree with the list, including a
+/// message that still holds a stale inbox placement after it was trashed.
+#[test]
+fn inbox_count_drops_binned_mail_and_matches_the_list() {
+    let (store, account, ids) = seeded();
+    inbox_all(&store, account, &ids);
+    let trash = store.ensure_folder(account, "trash", "Trash").unwrap();
+    store.place_message(ids[0], trash).unwrap();
+
+    let listed = store
+        .list_threads(
+            &ListView::Inbox,
+            0,
+            50,
+            petrel_engine::store::Sort::default(),
+        )
+        .unwrap()
+        .len() as i64;
+    assert_eq!(store.conversations_in(&ListView::Inbox).unwrap(), listed);
+    assert_eq!(listed, 3);
+
+    let counts: std::collections::HashMap<String, i64> = store
+        .view_counts(&as_shipped())
+        .unwrap()
+        .into_iter()
+        .collect();
+    // Unread by default, and every seeded message is unread.
+    assert_eq!(counts.get("inbox"), Some(&3));
+}
+
 /// The cursor row may not be there any more: another client archived it,
 /// and the store learned so on the next sync. The next page still has to
 /// follow from where that row *was*, or the list ends early.
