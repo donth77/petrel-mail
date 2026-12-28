@@ -172,6 +172,13 @@ describe('splitRecipients with a pasted column', () => {
   });
 });
 
+describe('paste that should become chips at once', () => {
+  it('treats a comma or semicolon list as several recipients', () => {
+    expect(splitRecipients('a@x.com, b@y.com')).toEqual(['a@x.com', 'b@y.com']);
+    expect(splitRecipients('a@x.com; b@y.com')).toEqual(['a@x.com', 'b@y.com']);
+  });
+});
+
 describe('looksLikeAddress with a display name', () => {
   it('judges the address inside the angle brackets', () => {
     expect(looksLikeAddress('Dana Wu <dana@example.com>')).toBe(true);

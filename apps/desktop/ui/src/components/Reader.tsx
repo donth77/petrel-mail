@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ClipboardEvent,
   type MouseEvent,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -57,6 +58,7 @@ import { mailKeyAllowed } from '../lib/useKeyboard';
 import {
   ROLE_SLOT,
   addressesForCopy,
+  addressesToCopy,
   pairRecipients,
   recipientCopyText,
   splitRole,
@@ -186,7 +188,7 @@ function Expanded({
   later?: () => (text: string) => void;
   onComposeMailto?: (to: string, subject: string) => void;
 }) {
-  const msgToRef = useRef<HTMLSpanElement>(null);
+  const msgToRef = useRef<HTMLDivElement>(null);
   const [recipientMenu, setRecipientMenu] = useState<{
     at: { x: number; y: number };
     copyText: string;
@@ -207,6 +209,20 @@ function Expanded({
     });
   }, []);
 
+  // Selected names copy as addresses, so a paste into a new message is the
+  // mailbox list Gmail would have written, not the display labels.
+  const onCopyAddresses = useCallback((e: ClipboardEvent<HTMLDivElement>) => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return;
+    const parties = Array.from(msgToRef.current?.querySelectorAll('[data-mail-address]') ?? []);
+    const selected = parties.filter((p) => selection.containsNode(p, true));
+    if (selected.length === 0) return;
+    const text = addressesToCopy(selected.map((p) => p.getAttribute('data-mail-address') ?? ''));
+    if (!text) return;
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', text);
+  }, []);
+
   const bccLabels = m.bcc ?? [];
   const bccAddrs = m.bcc_addrs ?? [];
   const showRecipients =
@@ -225,18 +241,24 @@ function Expanded({
           real button, so Enter and Space work without being reimplemented and
           it announces itself as expanded. */}
       <header className="msg-head">
-        <button
-          type="button"
-          className="msg-toggle"
-          aria-expanded="true"
-          aria-label={t('reader-collapse', { who: m.from_display || m.from_addr })}
-          onClick={onCollapse}
-        >
-          <span className="avatar" aria-hidden="true">
-            {initials(m.from_display, m.from_addr)}
-          </span>
+        {/* Addresses sit outside the collapse button. A button is
+            user-select: none, so a name inside it cannot be dragged over, and
+            a click on the address would close the message. */}
+        <div className="msg-head-main">
+          <button
+            type="button"
+            className="msg-toggle"
+            aria-expanded="true"
+            aria-label={t('reader-collapse', { who: m.from_display || m.from_addr })}
+            onClick={onCollapse}
+          >
+            <span className="avatar" aria-hidden="true">
+              {initials(m.from_display, m.from_addr)}
+            </span>
+            {m.from_display ? <span className="msg-name-text">{m.from_display}</span> : null}
+          </button>
           {/* Who wrote it on one line, who received it on the next.
-              
+
               Both used to share the second line: "to <them> · cc <them> ·
               <sender>". Every item there carried its role except the last one,
               which was the sender's address sitting after a separator with
@@ -244,9 +266,29 @@ function Expanded({
               two lines already existed, so putting the sender's address beside
               the sender's name costs no height and leaves the second line
               entirely about recipients. */}
-          <span className="msg-who">
+          <div
+            className="msg-who"
+            ref={msgToRef}
+            onCopy={onCopyAddresses}
+            onClick={(e) => {
+              // Empty space still collapses. A click on an address, or a drag
+              // that selected one, must not.
+              if ((e.target as HTMLElement).closest('[data-mail-address]')) return;
+              const selection = window.getSelection();
+              if (selection && !selection.isCollapsed) return;
+              onCollapse();
+            }}
+          >
             <span className="msg-name">
-              <span className="msg-name-text">{m.from_display || m.from_addr}</span>
+              {!m.from_display ? (
+                <span
+                  className="msg-name-text"
+                  data-mail-address={m.from_addr}
+                  onContextMenu={(e) => onPartyContextMenu(e, m.from_addr)}
+                >
+                  {m.from_addr}
+                </span>
+              ) : null}
               {/* The address and the mark that vouches for it are one thing and
                   break as one. Loose in the row, the mark was a flex item of its
                   own and a long sender name left it stranded on a line by
@@ -256,7 +298,15 @@ function Expanded({
                   sender with no display name is shown by their address, and
                   printing it twice reads as a rendering fault. */}
               <span className="msg-ident">
-                {m.from_display ? <span className="msg-addr mono">{m.from_addr}</span> : null}
+                {m.from_display ? (
+                  <span
+                    className="msg-addr mono"
+                    data-mail-address={m.from_addr}
+                    onContextMenu={(e) => onPartyContextMenu(e, m.from_addr)}
+                  >
+                    {m.from_addr}
+                  </span>
+                ) : null}
                 {/* Next to the address, because the address is what it makes a
                     claim about. A mark anywhere else in the header is a mark
                     about "the message", which is not what it means. Outside the
@@ -267,7 +317,7 @@ function Expanded({
               </span>
             </span>
             {showRecipients && (
-              <span className="msg-to" ref={msgToRef}>
+              <span className="msg-to">
                 {/* Bcc appears wherever the header was kept, which is mostly
                     your own copy: who you blind-copied, as Apple Mail and
                     Thunderbird show it.
@@ -297,8 +347,8 @@ function Expanded({
                 ))}
               </span>
             )}
-          </span>
-        </button>
+          </div>
+        </div>
         {/* Unsubscribe first, then the time. The offer belongs to the sender
             and the time belongs to the message, and with the time in front the
             right-hand edge of the header jumped between messages depending on
