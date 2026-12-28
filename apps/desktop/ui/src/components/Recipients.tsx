@@ -62,7 +62,7 @@ export function Recipients({ label, value, onChange, inputRef, handle, onChipPoi
         if (!pending) return null;
         setTyped('');
         setOptions([]);
-        return [...splitRecipients(valueRef.current), pending].join(', ');
+        return [...splitRecipients(valueRef.current), ...splitRecipients(pending)].join(', ');
       },
     }),
     [],
@@ -166,7 +166,10 @@ export function Recipients({ label, value, onChange, inputRef, handle, onChipPoi
             // recipients it holds, together with whatever was already typed
             // around the caret.
             const text = e.clipboardData.getData('text/plain');
-            if (!/[\r\n]/.test(text)) return;
+            // A comma or semicolon list is a paste of several recipients, the
+            // same as a column of lines. Leaving it in the input made a Gmail
+            // copy look like one unfinished address until Send.
+            if (!/[,;\r\n]/.test(text)) return;
             e.preventDefault();
             const el = e.currentTarget;
             const from = el.selectionStart ?? typed.length;

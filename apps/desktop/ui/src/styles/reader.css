@@ -252,11 +252,19 @@
 /* The header's clickable area, now that the actions sit beside it rather than
    inside it. It takes the row's spare width so the whole empty stretch still
    collapses the message, which is the target people actually aim at. */
-.msg-toggle {
+.msg-head-main {
   display: flex;
   align-items: center;
   gap: 11px;
   flex-grow: 1;
+  min-inline-size: 0;
+}
+
+.msg-toggle {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-shrink: 0;
   min-inline-size: 0;
   padding: 0;
   border: 0;
@@ -279,6 +287,8 @@
   flex-grow: 1;
   display: flex;
   flex-direction: column;
+  user-select: text;
+  cursor: text;
 }
 
 .msg-name {
@@ -331,11 +341,15 @@
   font-size: 11.5px;
   font-weight: 400;
   color: var(--ink2);
+  user-select: text;
+  cursor: text;
 }
 
 .msg-to {
   font-size: 11.5px;
   color: var(--ink2);
+  user-select: text;
+  cursor: text;
 }
 
 .msg-time {
