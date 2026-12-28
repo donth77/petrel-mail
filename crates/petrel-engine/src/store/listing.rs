@@ -1185,42 +1185,37 @@ impl Store {
         let account = self.active_account()?.unwrap_or(-1);
         let n = match view {
             ListView::Inbox => self.count_from_message_ids(
-                account,
                 &format!(
                     "SELECT p.message_id
                        FROM folders f
                        JOIN placements p ON p.folder_id = f.id
                       WHERE f.account_id = {account} AND f.role = 'inbox'"
                 ),
-                &format!(
-                    "AND (m.snoozed_until_ms IS NULL OR m.snoozed_until_ms <= (strftime('%s','now') * 1000))
-                     AND {not_binned}",
-                    not_binned = not_binned("m"),
-                ),
+                "AND (m.snoozed_until_ms IS NULL OR m.snoozed_until_ms <= (strftime('%s','now') * 1000))",
                 "coalesce(m.thread_id, -m.id)",
                 total,
                 None,
+                Some(account),
             )?,
             ListView::UserFolder(id) => self.count_from_message_ids(
-                account,
                 &user_folder_ids_sql(*id),
                 "",
                 "coalesce(m.thread_id, -m.id)",
                 total,
                 None,
+                None,
             )?,
             ListView::Folder(role) if role == "drafts" => self.count_from_message_ids(
-                account,
                 &role_folder_ids_sql(account),
                 "AND m.send_after_ms IS NULL",
                 "-m.id",
                 total,
                 Some(role.as_str()),
+                None,
             )?,
             // The Archive folder's own mail, as the list shows it. Its
             // subfolders count on their own rows.
             ListView::Folder(role) if role == "archive" => self.count_from_message_ids(
-                account,
                 &role_folder_ids_sql(account),
                 "AND NOT EXISTS (SELECT 1 FROM placements p2
                                  JOIN folders f2 ON f2.id = p2.folder_id
@@ -1228,14 +1223,15 @@ impl Store {
                 "coalesce(m.thread_id, -m.id)",
                 total,
                 Some(role.as_str()),
+                None,
             )?,
             ListView::Folder(role) => self.count_from_message_ids(
-                account,
                 &role_folder_ids_sql(account),
                 "",
                 "coalesce(m.thread_id, -m.id)",
                 total,
                 Some(role.as_str()),
+                None,
             )?,
             ListView::Starred => self.count_on_partial_index(
                 account,
@@ -1283,12 +1279,12 @@ impl Store {
 
     fn count_from_message_ids(
         &self,
-        account: i64,
         ids_sql: &str,
         extra_where: &str,
         thread_key: &str,
         total: bool,
         bound: Option<&str>,
+        exclude_binned_for: Option<i64>,
     ) -> Result<i64> {
         let having = if total {
             String::new()
@@ -1298,14 +1294,38 @@ impl Store {
                 seen = flags::SEEN
             )
         };
+        // Folders already scoped the ids. `m.account_id = ?` made SQLite walk
+        // `idx_messages_account_thread` and bloom-probe this set, which at
+        // inbox scale was a multi-second count. Same rule as `membership_walk`.
+        //
+        // The bin check is collected once. The correlated `NOT EXISTS` ran per
+        // inbox row, and that was the rest of the cost.
+        let (binned_cte, binned_where) = if let Some(account) = exclude_binned_for {
+            (
+                format!(
+                    ", binned AS MATERIALIZED (
+                       SELECT p.message_id
+                         FROM placements p
+                         JOIN folders f ON f.id = p.folder_id
+                        WHERE f.account_id = {account}
+                          AND (f.role IN ('trash','spam')
+                               OR f.id IN ({TRASH_SUBFOLDER_IDS}))
+                     )"
+                ),
+                "AND NOT EXISTS (SELECT 1 FROM binned b WHERE b.message_id = m.id)",
+            )
+        } else {
+            (String::new(), "")
+        };
         let sql = format!(
-            "WITH ids AS MATERIALIZED ({ids_sql})
+            "WITH ids AS MATERIALIZED ({ids_sql}){binned_cte}
              SELECT count(*) FROM (
                SELECT {thread_key} AS tid
                FROM ids
                JOIN messages m ON m.id = ids.message_id
-               WHERE m.deleted_at_ms IS NULL AND m.account_id = {account}
+               WHERE m.deleted_at_ms IS NULL
                  {extra_where}
+                 {binned_where}
                GROUP BY tid
                {having}
              )"
