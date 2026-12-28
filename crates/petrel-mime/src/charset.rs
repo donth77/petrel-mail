@@ -110,6 +110,47 @@ pub fn decode(label: &str, bytes: &[u8]) -> Option<String> {
     Some(fallback(bytes))
 }
 
+/// True when the part named no charset, or named ASCII, so the bytes
+/// themselves have to say whether they are ISO-2022-JP.
+///
+/// ISO-2022-JP is 7-bit. A missing or ASCII label is read as UTF-8, the
+/// escape sequences survive, and Japanese mail arrives as `$B$3$l`.
+/// A declared ISO-2022-JP or Shift_JIS label is left alone: those paths
+/// already decode.
+pub fn undeclared_or_ascii(label: Option<&str>) -> bool {
+    match label {
+        None => true,
+        Some(label) => {
+            let n = name(label);
+            n.eq_ignore_ascii_case("us-ascii")
+                || n.eq_ignore_ascii_case("ascii")
+                || n.eq_ignore_ascii_case("ansi_x3.4-1968")
+        }
+    }
+}
+
+/// Whether these bytes carry an ISO-2022-JP designator.
+///
+/// The distinctive sequences are the ones that switch into a 94x94 set
+/// (`ESC $ B`, `ESC $ @`, `ESC $ A`, `ESC $ (`) or into JIS-Roman / kana
+/// (`ESC ( J`, `ESC ( I`). Plain ASCII has no ESC, so it is not mistaken
+/// for Japanese.
+pub fn looks_like_iso2022_jp(bytes: &[u8]) -> bool {
+    bytes.windows(3).any(|w| {
+        w[0] == 0x1b
+            && ((w[1] == b'$' && matches!(w[2], b'B' | b'@' | b'A' | b'('))
+                || (w[1] == b'(' && matches!(w[2], b'J' | b'I')))
+    })
+}
+
+/// Decode undeclared ISO-2022-JP, or `None` when the bytes are ordinary ASCII.
+pub fn decode_undeclared_iso2022_jp(bytes: &[u8]) -> Option<String> {
+    if !looks_like_iso2022_jp(bytes) {
+        return None;
+    }
+    Some(encoding_rs::ISO_2022_JP.decode(bytes).0.into_owned())
+}
+
 /// What to read bytes as when the label is no help at all.
 ///
 /// The rule downstream is to read them as UTF-8 and replace whatever will not
@@ -349,6 +390,22 @@ mod fallback_rule {
         bytes.extend_from_slice(b" caf\xe9");
         let out = fallback(&bytes);
         assert!(out.ends_with("café"), "{:?}", &out[out.len() - 20..]);
+    }
+
+    #[test]
+    fn undeclared_iso_2022_jp_is_recognised_and_plain_ascii_is_not() {
+        assert!(undeclared_or_ascii(None));
+        assert!(undeclared_or_ascii(Some("us-ascii")));
+        assert!(undeclared_or_ascii(Some("ASCII")));
+        assert!(!undeclared_or_ascii(Some("ISO-2022-JP")));
+        assert!(!undeclared_or_ascii(Some("UTF-8")));
+        assert!(looks_like_iso2022_jp(b"\x1b$B$3$l\x1b(B"));
+        assert!(!looks_like_iso2022_jp(b"plain ascii body"));
+        assert_eq!(
+            decode_undeclared_iso2022_jp(b"\x1b$B$3$l\x1b(B").as_deref(),
+            Some("これ")
+        );
+        assert_eq!(decode_undeclared_iso2022_jp(b"plain ascii body"), None);
     }
 
     #[test]
