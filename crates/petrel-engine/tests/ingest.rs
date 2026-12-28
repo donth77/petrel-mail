@@ -280,6 +280,57 @@ fn iso_2022_jp_ingests_readable_and_searchable() {
     store.fts_integrity_check().expect("index consistent");
 }
 
+/// Same body as `iso_2022_jp_mail`, with the charset left off. Japanese
+/// transactional mail still arrives this way.
+fn iso_2022_jp_mail_without_charset() -> Vec<u8> {
+    let mut raw = b"From: =?ISO-2022-JP?B?GyRCMnE1RCRON28bKEI=?= <info@example.jp>\r\n\
+To: me@example.com\r\n\
+Subject: =?ISO-2022-JP?B?GyRCMnE1RCRON28bKEI=?=\r\n\
+Date: Tue, 18 Aug 2026 14:02:00 +0000\r\n\
+Message-ID: <iso2022jp-nocharset@example.jp>\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: text/plain\r\n\
+Content-Transfer-Encoding: 7bit\r\n\r\n"
+        .to_vec();
+    raw.extend_from_slice(b"\x1b$B$3$l$OK\\J8$G$9!#\x1b(B\r\n");
+    raw
+}
+
+#[test]
+fn iso_2022_jp_without_charset_ingests_readable_and_searchable() {
+    let (_dir, mut store, blobs, account) = setup();
+    let out = store
+        .ingest_raw(
+            &blobs,
+            account,
+            None,
+            Some(1),
+            &iso_2022_jp_mail_without_charset(),
+        )
+        .expect("ingest");
+
+    let rows = store.list_recent(0, 10).expect("list");
+    let row = rows.iter().find(|r| r.id == out.message_id).expect("row");
+    assert_eq!(row.subject, "会議の件");
+    assert!(
+        row.snippet.contains("本文"),
+        "snippet was {:?}",
+        row.snippet
+    );
+    assert!(
+        !row.snippet.contains('\u{1b}'),
+        "escape sequences survived: {:?}",
+        row.snippet
+    );
+
+    let hits = store.search("会議", 10).expect("search");
+    assert!(
+        hits.iter().any(|h| h.message_id == out.message_id),
+        "CJK search must find the decoded subject"
+    );
+    store.fts_integrity_check().expect("index consistent");
+}
+
 /// Folded UTF-8 encoded-word Subject that splits い across two Base64 words.
 /// これは / テスト / です — each a complete ISO-2022-JP encoded-word.
 fn folded_self_contained_iso_2022_jp_mail() -> Vec<u8> {
