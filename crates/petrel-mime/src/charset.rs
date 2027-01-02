@@ -131,16 +131,20 @@ pub fn undeclared_or_ascii(label: Option<&str>) -> bool {
 
 /// Whether these bytes carry an ISO-2022-JP designator.
 ///
-/// The distinctive sequences are the ones that switch into a 94x94 set
-/// (`ESC $ B`, `ESC $ @`, `ESC $ A`, `ESC $ (`) or into JIS-Roman / kana
-/// (`ESC ( J`, `ESC ( I`). Plain ASCII has no ESC, so it is not mistaken
-/// for Japanese.
+/// The sequences are the ones that switch into JIS X 0208 (`ESC $ B`,
+/// `ESC $ @`), JIS-Roman (`ESC ( J`) or kana (`ESC ( I`), which are the sets
+/// the decoder has. Plain ASCII has no ESC, so it is not mistaken for
+/// Japanese.
+///
+/// The encoding is 7-bit, so one byte above that rules it out. A UTF-8 body
+/// that quotes a designator, in a pasted log or a mail about broken mail, is
+/// still UTF-8, and decoding it as this replaced every accented and CJK
+/// character it had.
 pub fn looks_like_iso2022_jp(bytes: &[u8]) -> bool {
-    bytes.windows(3).any(|w| {
-        w[0] == 0x1b
-            && ((w[1] == b'$' && matches!(w[2], b'B' | b'@' | b'A' | b'('))
-                || (w[1] == b'(' && matches!(w[2], b'J' | b'I')))
-    })
+    bytes.is_ascii()
+        && bytes
+            .windows(3)
+            .any(|w| matches!(w, [0x1b, b'$', b'B' | b'@'] | [0x1b, b'(', b'J' | b'I']))
 }
 
 /// Decode undeclared ISO-2022-JP, or `None` when the bytes are ordinary ASCII.
@@ -406,6 +410,11 @@ mod fallback_rule {
             Some("これ")
         );
         assert_eq!(decode_undeclared_iso2022_jp(b"plain ascii body"), None);
+        // Sets the decoder does not have: nothing to gain by guessing.
+        assert!(!looks_like_iso2022_jp(b"\x1b$AVPND\x1b(B"));
+        assert!(!looks_like_iso2022_jp(b"\x1b$(D0!\x1b(B"));
+        // What a terminal writes to reset its colours.
+        assert!(!looks_like_iso2022_jp(b"\x1b[31mred\x1b(B\x1b[m"));
     }
 
     #[test]
