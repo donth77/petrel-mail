@@ -379,8 +379,16 @@ fn role_folder_ids_sql(account: i64) -> String {
     )
 }
 
-fn user_folder_ids_sql(folder_id: i64) -> String {
-    format!("SELECT message_id FROM placements WHERE folder_id = {folder_id}")
+/// The account is asked of the folder, one row, because nothing after this
+/// asks it of the messages. Without it a folder still open when the account
+/// changed counted the other account's mail over an empty list.
+fn user_folder_ids_sql(account: i64, folder_id: i64) -> String {
+    format!(
+        "SELECT p.message_id
+           FROM folders f
+           JOIN placements p ON p.folder_id = f.id
+          WHERE f.account_id = {account} AND f.id = {folder_id}"
+    )
 }
 
 struct PageWalk {
@@ -423,7 +431,7 @@ fn page_walk(view: &ListView, account: i64) -> Option<PageWalk> {
             "AND m.send_after_ms IS NULL",
         )),
         ListView::Folder(_) => Some(membership_walk(&role_folder_ids_sql(account), "")),
-        ListView::UserFolder(id) => Some(membership_walk(&user_folder_ids_sql(*id), "")),
+        ListView::UserFolder(id) => Some(membership_walk(&user_folder_ids_sql(account, *id), "")),
         // The account is half of a tag's key (UNIQUE(account_id, name)).
         // Without it, one name in two accounts paged the other account's
         // conversations in, rows_for_keys then dropped them, and the page
@@ -1198,7 +1206,7 @@ impl Store {
                 Some(account),
             )?,
             ListView::UserFolder(id) => self.count_from_message_ids(
-                &user_folder_ids_sql(*id),
+                &user_folder_ids_sql(account, *id),
                 "",
                 "coalesce(m.thread_id, -m.id)",
                 total,

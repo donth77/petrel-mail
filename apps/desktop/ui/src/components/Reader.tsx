@@ -58,7 +58,8 @@ import { mailKeyAllowed } from '../lib/useKeyboard';
 import {
   ROLE_SLOT,
   addressesForCopy,
-  addressesToCopy,
+  addressesForSelection,
+  clickCollapses,
   pairRecipients,
   recipientCopyText,
   splitRole,
@@ -212,12 +213,8 @@ function Expanded({
   // Selected names copy as addresses, so a paste into a new message is the
   // mailbox list Gmail would have written, not the display labels.
   const onCopyAddresses = useCallback((e: ClipboardEvent<HTMLDivElement>) => {
-    const selection = window.getSelection();
-    if (!selection || selection.isCollapsed) return;
     const parties = Array.from(msgToRef.current?.querySelectorAll('[data-mail-address]') ?? []);
-    const selected = parties.filter((p) => selection.containsNode(p, true));
-    if (selected.length === 0) return;
-    const text = addressesToCopy(selected.map((p) => p.getAttribute('data-mail-address') ?? ''));
+    const text = addressesForSelection({ parties, selection: window.getSelection() });
     if (!text) return;
     e.preventDefault();
     e.clipboardData.setData('text/plain', text);
@@ -241,21 +238,32 @@ function Expanded({
           real button, so Enter and Space work without being reimplemented and
           it announces itself as expanded. */}
       <header className="msg-head">
-        {/* Addresses sit outside the collapse button. A button is
-            user-select: none, so a name inside it cannot be dragged over, and
-            a click on the address would close the message. */}
-        <div className="msg-head-main">
+        {/* The names and addresses sit beside the collapse button, not in it:
+            a button's text cannot be dragged over. The whole area still
+            collapses, except on an address, and the button's own click arrives
+            here too. Only the avatar is in the button. With the sender's name
+            in there as well, a long one pushed the address and its
+            authentication mark out of the header. */}
+        <div
+          className="msg-head-main"
+          onClick={(e) => {
+            if (!clickCollapses(e.target)) return;
+            // A drag that selected some names ends in a click as well. None
+            // ends in one on the button.
+            const onButton = (e.target as Element).closest('.msg-toggle') != null;
+            if (!onButton && window.getSelection()?.isCollapsed === false) return;
+            onCollapse();
+          }}
+        >
           <button
             type="button"
             className="msg-toggle"
             aria-expanded="true"
             aria-label={t('reader-collapse', { who: m.from_display || m.from_addr })}
-            onClick={onCollapse}
           >
             <span className="avatar" aria-hidden="true">
               {initials(m.from_display, m.from_addr)}
             </span>
-            {m.from_display ? <span className="msg-name-text">{m.from_display}</span> : null}
           </button>
           {/* Who wrote it on one line, who received it on the next.
 
@@ -266,21 +274,11 @@ function Expanded({
               two lines already existed, so putting the sender's address beside
               the sender's name costs no height and leaves the second line
               entirely about recipients. */}
-          <div
-            className="msg-who"
-            ref={msgToRef}
-            onCopy={onCopyAddresses}
-            onClick={(e) => {
-              // Empty space still collapses. A click on an address, or a drag
-              // that selected one, must not.
-              if ((e.target as HTMLElement).closest('[data-mail-address]')) return;
-              const selection = window.getSelection();
-              if (selection && !selection.isCollapsed) return;
-              onCollapse();
-            }}
-          >
+          <div className="msg-who" ref={msgToRef} onCopy={onCopyAddresses}>
             <span className="msg-name">
-              {!m.from_display ? (
+              {m.from_display ? (
+                <span className="msg-name-text">{m.from_display}</span>
+              ) : (
                 <span
                   className="msg-name-text"
                   data-mail-address={m.from_addr}
@@ -288,7 +286,7 @@ function Expanded({
                 >
                   {m.from_addr}
                 </span>
-              ) : null}
+              )}
               {/* The address and the mark that vouches for it are one thing and
                   break as one. Loose in the row, the mark was a flex item of its
                   own and a long sender name left it stranded on a line by

@@ -25,10 +25,10 @@ type Props = {
  *
  * A system menu leaves when you press anywhere else, including the message,
  * which is another document and never delivers that click to this window.
- * Escape leaves too. Both are listened for here. A dismissing press on the
- * collapse button is eaten with its click, because the name sits inside that
- * button and the press would otherwise close the message as well. Anywhere
- * else the press goes on to what it landed on.
+ * Escape leaves too. Both are listened for here. A dismissing press where a
+ * click collapses the message is eaten with its click, because the names sit
+ * inside that area and the press would otherwise close the message as well.
+ * Anywhere else the press goes on to what it landed on.
  */
 export function RecipientMenu({ at, copyText, addressText, onClose }: Props) {
   const menu = useMenuStore({
@@ -61,7 +61,7 @@ export function RecipientMenu({ at, copyText, addressText, onClose }: Props) {
     const onPointerDown = (event: PointerEvent) => {
       if (!pressDismissesMenu(targetOf(event.target))) return;
       // A right-click still has to reach the name under it, so that menu can
-      // move. A left press on the collapse button must not close the message
+      // move. A left press on the collapse area must not close the message
       // too. The click arrives after this menu has unmounted, so the window's
       // rule holds it, and lets it go with the next press or key.
       clicks.dismissedBy(event);
