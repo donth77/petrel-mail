@@ -3,7 +3,9 @@ import { availableLocales, setLocale, t } from './strings';
 import {
   ROLE_SLOT,
   addressesForCopy,
+  addressesForSelection,
   addressesToCopy,
+  clickCollapses,
   dismissClickRule,
   focusDismissesMenu,
   pairRecipients,
@@ -92,6 +94,62 @@ describe('addressesForCopy', () => {
   });
 });
 
+describe('addressesForSelection', () => {
+  const dana = {};
+  const sam = {};
+  /* A party as the header shows it: its text, its address, the text node in it. */
+  const shown = (mailAddress: string, textContent: string, text: object) =>
+    ({
+      textContent,
+      contains: (node: unknown) => node === text,
+      getAttribute: () => mailAddress,
+    }) as unknown as Element;
+  const named = shown('dana@example.com', 'Dana Wu', dana);
+  const bare = shown('sam@example.com', 'sam@example.com', sam);
+  const parties = [named, bare];
+  const from = (anchorNode: object, focusNode: object, ...covered: Element[]) =>
+    ({ ...selecting('x', ...covered), anchorNode, focusNode }) as unknown as Selection;
+
+  it('writes the address of a name, even one selected in part', () => {
+    expect(addressesForSelection({ parties, selection: from(dana, dana, named) })).toBe('dana@example.com');
+  });
+
+  it('writes every address a selection touches', () => {
+    expect(addressesForSelection({ parties, selection: from(dana, sam, named, bare) })).toBe(
+      'dana@example.com, sam@example.com',
+    );
+  });
+
+  it('leaves text selected inside a shown address to the browser', () => {
+    // The domain picked out of an address copied the whole address.
+    expect(addressesForSelection({ parties, selection: from(sam, sam, bare) })).toBeNull();
+  });
+
+  it('leaves a copy with no address in it to the browser', () => {
+    expect(addressesForSelection({ parties, selection: null })).toBeNull();
+    expect(addressesForSelection({ parties, selection: selecting('') })).toBeNull();
+    expect(addressesForSelection({ parties, selection: from({}, {}, {} as Element) })).toBeNull();
+  });
+});
+
+describe('clickCollapses', () => {
+  const inside = (...selectors: string[]) => ({
+    closest: (selector: string) => (selectors.includes(selector) ? {} : null),
+  });
+
+  it('is the whole header area, except an address', () => {
+    expect(clickCollapses(inside('.msg-head-main'))).toBe(true);
+    expect(clickCollapses(inside('.msg-head-main', '.msg-toggle'))).toBe(true);
+    expect(clickCollapses(inside('.msg-head-main', '[data-mail-address]'))).toBe(false);
+  });
+
+  it('is nothing outside the header', () => {
+    expect(clickCollapses(inside())).toBe(false);
+    expect(clickCollapses(null)).toBe(false);
+    expect(clickCollapses({})).toBe(false);
+  });
+});
+
 describe('recipientCopyText', () => {
   const a = party('a@example.com', 'Alice');
   const b = party('b@example.com', 'Bob');
@@ -131,9 +189,14 @@ describe('dismissing the menu', () => {
 });
 
 describe('the click after a press that dismisses the menu', () => {
-  /* What the rule reads of an element: whether it sits inside a message's
-     collapse button, where the names are. */
-  const toggle = { closest: (selector: string) => (selector === '.msg-toggle' ? toggle : null) };
+  /* What the rule reads of an element: whether a click on it collapses the
+     message. The empty space beside the names, not the button alone: looking
+     for the button let a press there close the message. */
+  const toggle = { closest: (selector: string) => (selector === '.msg-head-main' ? toggle : null) };
+  const address = {
+    closest: (selector: string) =>
+      selector === '.msg-head-main' || selector === '[data-mail-address]' ? address : null,
+  };
   const archive = { closest: () => null };
 
   type Seen = { target: unknown; button: number; prevented: boolean; stopped: boolean };
@@ -159,7 +222,7 @@ describe('the click after a press that dismisses the menu', () => {
     rule.dismissedBy(press);
   };
 
-  it('takes a press on the collapse button and its click, which would close the message', () => {
+  it('takes a press on the collapse area and its click, which would close the message', () => {
     const rule = dismissClickRule();
     const press = event(toggle);
     dismissWith(rule, press);
@@ -209,9 +272,16 @@ describe('the click after a press that dismisses the menu', () => {
     expect(click.prevented).toBe(true);
   });
 
-  it('never takes a click anywhere but the collapse button', () => {
+  it('lets a press on another address through, which closes nothing', () => {
+    const rule = dismissClickRule();
+    const press = event(address);
+    dismissWith(rule, press);
+    expect([press.prevented, press.stopped]).toEqual([false, false]);
+  });
+
+  it('never takes a click anywhere but the collapse area', () => {
     // A press that ended elsewhere and a click with no press of its own, as
-    // VoiceOver sends: neither is the press's click on the button.
+    // VoiceOver sends: neither is the press's click on the area.
     const rule = dismissClickRule();
     dismissWith(rule, event(toggle));
     const stray = event(archive);

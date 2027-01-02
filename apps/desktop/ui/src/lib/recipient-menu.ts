@@ -60,6 +60,31 @@ export function addressesForCopy({
   return addressesToCopy([here]);
 }
 
+/**
+ * What copying a selection in the header writes, or null to leave the copy to
+ * the browser.
+ *
+ * A name copies as its address, so a paste into a new message is a mailbox. An
+ * address already on screen as itself is its own text: selecting the domain
+ * out of it copies the domain.
+ */
+export function addressesForSelection({
+  parties,
+  selection,
+}: {
+  parties: Element[];
+  selection: Selection | null;
+}): string | null {
+  if (!selection || selection.isCollapsed) return null;
+  const selected = partiesInSelection(parties, selection);
+  if (selected.length === 1) {
+    const [only] = selected;
+    const within = only.contains(selection.anchorNode) && only.contains(selection.focusNode);
+    if (within && only.textContent === addressFromParty(only)) return null;
+  }
+  return addressesToCopy(selected.map(addressFromParty)) || null;
+}
+
 const MENU = '[data-recipient-menu]';
 
 /** A press outside the menu dismisses it. A press on an item must reach the item. */
@@ -74,7 +99,22 @@ export function focusDismissesMenu(target: { tagName?: string } | null): boolean
   return target?.tagName === 'IFRAME';
 }
 
-const TOGGLE = '.msg-toggle';
+const COLLAPSES = '.msg-head-main';
+const PARTY = '[data-mail-address]';
+
+/**
+ * Whether a click here closes the message: anywhere in the header's collapse
+ * area except on an address, which is there to be selected.
+ *
+ * The header's click handler and the menu's dismissing press both ask this.
+ * When they asked separately, the area grew past the button, the menu still
+ * looked for the button, and dismissing the menu closed the message.
+ */
+export function clickCollapses(target: unknown): boolean {
+  const el = target as { closest?: (selector: string) => unknown } | null;
+  if (typeof el?.closest !== 'function') return false;
+  return el.closest(COLLAPSES) != null && el.closest(PARTY) == null;
+}
 
 /** Keys that only change another key or a click, and activate nothing alone. */
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'Fn']);
@@ -82,17 +122,12 @@ const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'C
 type Press = { target: unknown; button: number; preventDefault(): void; stopPropagation(): void };
 type Click = { target: unknown; preventDefault(): void; stopPropagation(): void };
 
-function onToggle(target: unknown): boolean {
-  const el = target as { closest?: (selector: string) => unknown } | null;
-  return typeof el?.closest === 'function' && el.closest(TOGGLE) != null;
-}
-
 /**
  * The click that belongs to a press dismissing the menu.
  *
- * The names sit inside the message's collapse button, so a press there that
- * dismisses the menu would close the message as well. That press and its click
- * are taken. Anywhere else the press goes on to what it landed on, as it does
+ * The names sit inside the area that collapses the message, so a press there
+ * that dismisses the menu would close the message as well. That press and its
+ * click are taken. Anywhere else the press goes on to what it landed on, as it does
  * for the list's menu and inside the message, which is another document.
  *
  * The click arrives after the menu has unmounted, so this outlives the menu,
@@ -106,7 +141,7 @@ export function dismissClickRule() {
   return {
     /** From the menu: `press` dismissed it. */
     dismissedBy(press: Press) {
-      if (press.button !== 0 || !onToggle(press.target)) return;
+      if (press.button !== 0 || !clickCollapses(press.target)) return;
       press.preventDefault();
       press.stopPropagation();
       pending = press;
@@ -124,7 +159,7 @@ export function dismissClickRule() {
       pending = null;
       // Released somewhere else, the click lands on what the two share, and
       // closes nothing.
-      if (!onToggle(e.target)) return;
+      if (!clickCollapses(e.target)) return;
       e.preventDefault();
       e.stopPropagation();
     },
