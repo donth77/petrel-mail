@@ -155,6 +155,25 @@ pub fn decode_undeclared_iso2022_jp(bytes: &[u8]) -> Option<String> {
     Some(encoding_rs::ISO_2022_JP.decode(bytes).0.into_owned())
 }
 
+/// Decode UTF-8 that was labelled ASCII, or `None` when it is not that.
+///
+/// The Standard has `us-ascii` mean windows-1252, which reads `café` as
+/// `cafÃ©` when the sender really emitted UTF-8. A byte above 0x7f already
+/// proves the label wrong, and the whole part being valid UTF-8 says what it
+/// should have been: windows-1252 text almost never forms valid sequences by
+/// accident.
+///
+/// Stricter than [`fallback`] on purpose. That one may settle on a lossy
+/// UTF-8 reading, because an unplaceable label has no better one to lose.
+/// Here there is one, and it replaces nothing, so any invalid byte leaves the
+/// part as windows-1252.
+pub fn decode_utf8_labelled_ascii(bytes: &[u8]) -> Option<String> {
+    if bytes.is_ascii() {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
 /// What to read bytes as when the label is no help at all.
 ///
 /// The rule downstream is to read them as UTF-8 and replace whatever will not
@@ -415,6 +434,23 @@ mod fallback_rule {
         assert!(!looks_like_iso2022_jp(b"\x1b$(D0!\x1b(B"));
         // What a terminal writes to reset its colours.
         assert!(!looks_like_iso2022_jp(b"\x1b[31mred\x1b(B\x1b[m"));
+    }
+
+    #[test]
+    fn utf8_under_an_ascii_label_is_told_from_everything_else() {
+        assert_eq!(
+            decode_utf8_labelled_ascii("café 会議".as_bytes()).as_deref(),
+            Some("café 会議")
+        );
+        // Really ASCII, really windows-1252, and UTF-8 that lost a byte.
+        for other in [
+            &b"plain ascii"[..],
+            b"",
+            b"caf\xe9",
+            b"caf\xc3\xa9 \xe2\x80",
+        ] {
+            assert_eq!(decode_utf8_labelled_ascii(other), None, "{other:?}");
+        }
     }
 
     #[test]
