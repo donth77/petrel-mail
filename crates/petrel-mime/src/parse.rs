@@ -1327,6 +1327,20 @@ Content-Transfer-Encoding: 7bit\r\n\r\n"
         );
     }
 
+    /// ISO-2022-JP is 7-bit. A body with anything above that is not it,
+    /// whatever escape sequence it also holds.
+    #[test]
+    fn utf8_without_a_charset_keeps_its_text_when_it_quotes_a_designator() {
+        let raw = "From: a@example.com\r\nSubject: t\r\n\r\n\
+café 会議 \u{1b}$B$3$l\u{1b}(B\r\n";
+        let m = parse_message(raw.as_bytes()).expect("parses");
+        assert!(
+            m.body_text.contains("café 会議"),
+            "body was {:?}",
+            m.body_text
+        );
+    }
+
     /// A `?` in a decoded display name is the sender's, not a decode failure.
     #[test]
     fn a_question_mark_in_the_decoded_from_name_is_kept() {

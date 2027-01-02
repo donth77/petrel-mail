@@ -258,14 +258,18 @@
   gap: 11px;
   flex-grow: 1;
   min-inline-size: 0;
+  cursor: pointer;
+}
+
+/* An address is there to be selected. A click on one leaves the message open. */
+.msg-head-main [data-mail-address] {
+  cursor: text;
 }
 
 .msg-toggle {
   display: flex;
   align-items: center;
-  gap: 11px;
   flex-shrink: 0;
-  min-inline-size: 0;
   padding: 0;
   border: 0;
   background: none;
@@ -287,8 +291,6 @@
   flex-grow: 1;
   display: flex;
   flex-direction: column;
-  user-select: text;
-  cursor: text;
 }
 
 .msg-name {
@@ -341,15 +343,11 @@
   font-size: 11.5px;
   font-weight: 400;
   color: var(--ink2);
-  user-select: text;
-  cursor: text;
 }
 
 .msg-to {
   font-size: 11.5px;
   color: var(--ink2);
-  user-select: text;
-  cursor: text;
 }
 
 .msg-time {

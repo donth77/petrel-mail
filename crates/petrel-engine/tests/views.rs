@@ -1114,6 +1114,36 @@ fn inbox_count_drops_binned_mail_and_matches_the_list() {
     assert_eq!(counts.get("inbox"), Some(&3));
 }
 
+/// A folder left open while the account changes belongs to the account that
+/// went away. Its list is empty there, so its count has to be too.
+#[test]
+fn another_accounts_folder_counts_what_it_lists() {
+    let (store, account, ids) = seeded();
+    let work = store.ensure_folder(account, "", "Work").unwrap();
+    store.place_message(ids[0], work).unwrap();
+    let view = ListView::UserFolder(work);
+    let listed = |store: &Store| {
+        store
+            .list_threads(&view, 0, 50, petrel_engine::store::Sort::default())
+            .unwrap()
+            .len() as i64
+    };
+    assert_eq!(store.conversations_in(&view).unwrap(), 1);
+    assert_eq!(listed(&store), 1);
+
+    let other = store
+        .add_account(
+            "imap",
+            "second@example.com",
+            "Second",
+            &petrel_engine::store::AccountServers::default(),
+        )
+        .unwrap();
+    store.set_active_account(other).unwrap();
+    assert_eq!(listed(&store), 0);
+    assert_eq!(store.conversations_in(&view).unwrap(), 0);
+}
+
 /// The cursor row may not be there any more: another client archived it,
 /// and the store learned so on the next sync. The next page still has to
 /// follow from where that row *was*, or the list ends early.
