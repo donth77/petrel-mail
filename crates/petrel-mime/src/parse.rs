@@ -901,14 +901,22 @@ fn body_of(msg: &mail_parser::Message<'_>, parsed: &[u8], html: bool) -> Option<
                 return Some(body_as_requested(part, text, html));
             }
         }
-        // No charset, or ASCII: ISO-2022-JP is 7-bit, so the parser reads it as
-        // UTF-8 and leaves the escape sequences in the text. The designators in
-        // the bytes are the only remaining signal.
+        // No charset, or ASCII: the label says nothing, so the bytes have to.
         if crate::charset::undeclared_or_ascii(charset)
             && let Some(bytes) = decoded_part_bytes(part, parsed)
-            && let Some(text) = crate::charset::decode_undeclared_iso2022_jp(&bytes)
         {
-            return Some(body_as_requested(part, text, html));
+            // ISO-2022-JP is 7-bit, so the parser reads it as text and leaves
+            // the escape sequences in. Its designators are the only signal.
+            if let Some(text) = crate::charset::decode_undeclared_iso2022_jp(&bytes) {
+                return Some(body_as_requested(part, text, html));
+            }
+            // A part that names ASCII is read as windows-1252. One that names
+            // nothing is already read as UTF-8, so only the label needs this.
+            if charset.is_some()
+                && let Some(text) = crate::charset::decode_utf8_labelled_ascii(&bytes)
+            {
+                return Some(body_as_requested(part, text, html));
+            }
         }
     }
     if html {
@@ -1911,6 +1919,154 @@ Hi Mom -+Jjo--!\r\n";
         assert!(m.body_text.contains("café"), "body was {:?}", m.body_text);
         let u = parse_message(&message("utf-8", "日本語".as_bytes())).expect("parses");
         assert!(u.body_text.contains("日本語"), "body was {:?}", u.body_text);
+    }
+}
+
+/// A part labelled ASCII that holds UTF-8. The parser takes `us-ascii` to mean
+/// windows-1252, so every accented or CJK character arrived as two or three
+/// wrong ones.
+#[cfg(test)]
+mod utf8_labelled_ascii {
+    use super::*;
+
+    fn message(content_type: &str, transfer: &str, body: &[u8]) -> Vec<u8> {
+        let mut raw = format!(
+            "From: a@example.com\r\nSubject: t\r\nMIME-Version: 1.0\r\n\
+             Content-Type: {content_type}\r\n\
+             Content-Transfer-Encoding: {transfer}\r\n\r\n"
+        )
+        .into_bytes();
+        raw.extend_from_slice(body);
+        raw
+    }
+
+    #[test]
+    fn a_plain_body_reads_under_every_spelling_of_ascii() {
+        for label in ["us-ascii", "US-ASCII", "\"us-ascii\"", "ascii"] {
+            let raw = message(
+                &format!("text/plain; charset={label}"),
+                "8bit",
+                "café 会議 ☕\r\n".as_bytes(),
+            );
+            let m = parse_message(&raw).expect("parses");
+            assert_eq!(m.body_text.trim_end(), "café 会議 ☕", "{label}");
+        }
+    }
+
+    #[test]
+    fn an_html_body_reads_and_is_indexed_by_its_words() {
+        let raw = message(
+            "text/html; charset=us-ascii",
+            "8bit",
+            "<p>café <b>会議</b></p>\r\n".as_bytes(),
+        );
+        let m = parse_message(&raw).expect("parses");
+        let html = m.body_html.as_deref().unwrap_or_default();
+        assert!(html.contains("<p>café <b>会議</b></p>"), "{html:?}");
+        let text = m.index_text();
+        assert!(text.contains("café") && text.contains("会議"), "{text:?}");
+        assert!(!text.contains("<b>"), "indexed as markup: {text:?}");
+    }
+
+    #[test]
+    fn it_reads_through_quoted_printable_and_base64() {
+        for (transfer, body) in [
+            (
+                "quoted-printable",
+                &b"caf=C3=A9 =E4=BC=\r\n=9A=E8=AD=B0\r\n"[..],
+            ),
+            ("base64", &b"Y2Fmw6kg5Lya\r\n6K2w\r\n"[..]),
+        ] {
+            for kind in ["plain", "html"] {
+                let raw = message(&format!("text/{kind}; charset=us-ascii"), transfer, body);
+                let m = parse_message(&raw).expect("parses");
+                assert_eq!(m.body_text.trim_end(), "café 会議", "{kind} {transfer}");
+                let html = m.body_html.unwrap_or_default();
+                assert!(html.contains("café 会議"), "{kind} {transfer}: {html:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn both_bodies_read_inside_nested_multiparts() {
+        let raw = message(
+            "multipart/mixed; boundary=outer",
+            "8bit",
+            "--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n\
+             --inner\r\nContent-Type: text/plain; charset=us-ascii\r\n\
+             Content-Transfer-Encoding: 8bit\r\n\r\ncafé plain\r\n\
+             --inner\r\nContent-Type: text/html; charset=us-ascii\r\n\
+             Content-Transfer-Encoding: quoted-printable\r\n\r\n\
+             <p>caf=C3=A9 html</p>\r\n\
+             --inner--\r\n--outer--\r\n"
+                .as_bytes(),
+        );
+        let m = parse_message(&raw).expect("parses");
+        assert_eq!(m.body_text.trim_end(), "café plain");
+        assert_eq!(
+            m.body_html.as_deref().map(str::trim_end),
+            Some("<p>café html</p>")
+        );
+    }
+
+    /// The other mail under this label. It reads correctly today and has to
+    /// go on doing so, whichever way the bytes were carried.
+    #[test]
+    fn a_windows_1252_body_labelled_ascii_does_not_change() {
+        for (transfer, body) in [
+            ("8bit", &b"caf\xe9 \x93na\xefve\x94 \x805\r\n"[..]),
+            ("quoted-printable", &b"caf=E9 =93na=EFve=94 =805\r\n"[..]),
+            ("base64", &b"Y2Fm6SCTbmHvdmWUIIA1\r\n"[..]),
+        ] {
+            let raw = message("text/plain; charset=us-ascii", transfer, body);
+            let m = parse_message(&raw).expect("parses");
+            assert_eq!(m.body_text.trim_end(), "café “naïve” €5", "{transfer}");
+            let raw = message("text/html; charset=us-ascii", transfer, body);
+            let m = parse_message(&raw).expect("parses");
+            let html = m.body_html.unwrap_or_default();
+            assert_eq!(html.trim_end(), "café “naïve” €5", "{transfer}");
+        }
+    }
+
+    /// Where this rule meets the ISO-2022-JP one. That is asked first, and a
+    /// byte above 0x7f is what makes it say no.
+    #[test]
+    fn a_quoted_iso_2022_jp_designator_does_not_change_the_answer() {
+        let raw = message(
+            "text/plain; charset=us-ascii",
+            "8bit",
+            "café 会議 \u{1b}$B$3$l\u{1b}(B\r\n".as_bytes(),
+        );
+        let m = parse_message(&raw).expect("parses");
+        assert!(m.body_text.contains("café 会議"), "{:?}", m.body_text);
+    }
+
+    /// One bad byte and the part is not valid UTF-8, so the reading stays
+    /// where it was. Nothing is replaced, which the lossy reading would do.
+    #[test]
+    fn a_part_that_is_not_wholly_utf8_keeps_the_reading_it_had() {
+        let mut body = "café, and a good deal more text after it "
+            .repeat(4)
+            .into_bytes();
+        body.extend_from_slice(b"\xe9\r\n");
+        let raw = message("text/plain; charset=us-ascii", "8bit", &body);
+        let m = parse_message(&raw).expect("parses");
+        assert!(m.body_text.contains("cafÃ©"), "{:?}", m.body_text);
+        assert!(m.body_text.trim_end().ends_with('é'), "{:?}", m.body_text);
+        assert!(!m.body_text.contains('\u{FFFD}'), "{:?}", m.body_text);
+    }
+
+    /// A label that names a real single-byte charset is the sender's word, and
+    /// this rule does not second-guess it.
+    #[test]
+    fn a_declared_windows_1252_body_is_not_reread() {
+        let raw = message(
+            "text/plain; charset=windows-1252",
+            "8bit",
+            "café\r\n".as_bytes(),
+        );
+        let m = parse_message(&raw).expect("parses");
+        assert_eq!(m.body_text.trim_end(), "cafÃ©");
     }
 }
 
