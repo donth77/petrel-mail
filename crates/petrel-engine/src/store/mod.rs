@@ -2549,6 +2549,9 @@ impl Store {
     /// extraction reaches only new mail — everything already held keeps
     /// whatever the old code produced. This is the version that says otherwise.
     ///
+    /// 13: a body labelled `us-ascii` whose bytes are UTF-8 is read as UTF-8.
+    /// It was read as windows-1252, so `café` was indexed as `cafÃ©` and a
+    /// search for the word missed it.
     /// 12: a body with no charset, or with `us-ascii`, is read as ISO-2022-JP
     /// when the bytes carry that encoding's designators. Japanese mail that
     /// omitted Content-Type was indexed as the escape sequences themselves.
@@ -2571,7 +2574,7 @@ impl Store {
     /// U+FFFD at every `ESC ( B ESC $ B`. A row the extractor now agrees with
     /// is still not written, so a store with none of this costs the read and
     /// no database pages.
-    pub const EXTRACTION_VERSION: i64 = 12;
+    pub const EXTRACTION_VERSION: i64 = 13;
 
     /// The blob backing a message, for the reading pane to fetch and render.
     /// Who sent a message and when — the two facts an attribution line needs.
