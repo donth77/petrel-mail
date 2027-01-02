@@ -1,2 +1,7 @@
 packages:
   - "apps/desktop/ui"
+# eslint still asks for ^7.0.6, which the lockfile keeps at 7.0.6. 7.1.2
+# is the first release that closes the Windows command-injection advisories
+# the UI audit fails on.
+overrides:
+  cross-spawn: ^7.1.2
