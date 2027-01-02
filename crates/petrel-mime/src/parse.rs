@@ -886,39 +886,54 @@ fn body_of(msg: &mail_parser::Message<'_>, parsed: &[u8], html: bool) -> Option<
     } else {
         msg.text_bodies().next()
     };
-    if let Some(part) = part
-        && let Some(charset) = part.content_type().and_then(|ct| ct.attribute("charset"))
-        && crate::charset::decodes_here(charset)
-    {
-        // Not `part.contents()`. mail-parser has already spent those bytes on
-        // the decoder that gets this charset wrong, so by here the message is
-        // gone or garbled. The part says where it sits and how it was
-        // transferred, which is enough to go back to what actually arrived.
-        let (from, to) = (part.offset_body as usize, part.offset_end as usize);
-        if let Some(slice) = parsed.get(from..to.min(parsed.len()))
-            && let Some(text) =
-                crate::charset::decode(charset, &undo_transfer(part.encoding, slice))
+    if let Some(part) = part {
+        let charset = part.content_type().and_then(|ct| ct.attribute("charset"));
+        if let Some(charset) = charset
+            && crate::charset::decodes_here(charset)
         {
-            // The only part of a message is filed as both bodies, and the
-            // parser converts it to the type asked for on the way out. So
-            // must this. Plain text handed over as HTML ran its lines
-            // together and lost anything in angle brackets, and HTML handed
-            // over as text was indexed as markup (docs/24 #18).
-            return Some(match (&part.body, html) {
-                (mail_parser::PartType::Text(_), true) => {
-                    mail_parser::decoders::html::text_to_html(&text)
-                }
-                (mail_parser::PartType::Html(_), false) => {
-                    mail_parser::decoders::html::html_to_text(&text)
-                }
-                _ => text,
-            });
+            // Not `part.contents()`. mail-parser has already spent those bytes on
+            // the decoder that gets this charset wrong, so by here the message is
+            // gone or garbled. The part says where it sits and how it was
+            // transferred, which is enough to go back to what actually arrived.
+            if let Some(text) = decoded_part_bytes(part, parsed)
+                .and_then(|bytes| crate::charset::decode(charset, &bytes))
+            {
+                return Some(body_as_requested(part, text, html));
+            }
+        }
+        // No charset, or ASCII: ISO-2022-JP is 7-bit, so the parser reads it as
+        // UTF-8 and leaves the escape sequences in the text. The designators in
+        // the bytes are the only remaining signal.
+        if crate::charset::undeclared_or_ascii(charset)
+            && let Some(bytes) = decoded_part_bytes(part, parsed)
+            && let Some(text) = crate::charset::decode_undeclared_iso2022_jp(&bytes)
+        {
+            return Some(body_as_requested(part, text, html));
         }
     }
     if html {
         msg.body_html(0).map(|c| c.to_string())
     } else {
         msg.body_text(0).map(|c| c.to_string())
+    }
+}
+
+fn decoded_part_bytes(part: &mail_parser::MessagePart<'_>, parsed: &[u8]) -> Option<Vec<u8>> {
+    let (from, to) = (part.offset_body as usize, part.offset_end as usize);
+    parsed
+        .get(from..to.min(parsed.len()))
+        .map(|slice| undo_transfer(part.encoding, slice))
+}
+
+/// The only part of a message is filed as both bodies, and the parser converts
+/// it to the type asked for on the way out. So must this. Plain text handed
+/// over as HTML ran its lines together and lost anything in angle brackets,
+/// and HTML handed over as text was indexed as markup (docs/24 #18).
+fn body_as_requested(part: &mail_parser::MessagePart<'_>, text: String, html: bool) -> String {
+    match (&part.body, html) {
+        (mail_parser::PartType::Text(_), true) => mail_parser::decoders::html::text_to_html(&text),
+        (mail_parser::PartType::Html(_), false) => mail_parser::decoders::html::html_to_text(&text),
+        _ => text,
     }
 }
 
@@ -1252,6 +1267,73 @@ Content-Transfer-Encoding: 7bit\r\n\r\n"
         assert_eq!(m.subject.as_deref(), Some("会議の件"));
         assert_eq!(m.from_display.as_deref(), Some("会議の件"));
         assert!(m.body_text.contains("本文"), "body was {:?}", m.body_text);
+    }
+
+    /// Japanese transactional mail still arrives with no Content-Type, or with
+    /// `charset=us-ascii`, and a body that is ISO-2022-JP. Read as UTF-8, the
+    /// escape sequences stay in the text.
+    #[test]
+    fn iso_2022_jp_body_without_a_charset_still_reads() {
+        let body = b"\x1b$B$3$l$OK\\J8$G$9!#\x1b(B\r\n";
+        for headers in [
+            "",
+            "MIME-Version: 1.0\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=us-ascii\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=ascii\r\n",
+        ] {
+            let mut raw = b"From: a@example.com\r\nSubject: t\r\n".to_vec();
+            raw.extend_from_slice(headers.as_bytes());
+            raw.extend_from_slice(b"\r\n");
+            raw.extend_from_slice(body);
+            let m = parse_message(&raw).expect("parses");
+            assert!(
+                m.body_text.contains("本文"),
+                "headers {headers:?} body was {:?}",
+                m.body_text
+            );
+            assert!(
+                !m.body_text.contains('\u{1b}'),
+                "escape sequences survived: {:?}",
+                m.body_text
+            );
+        }
+    }
+
+    #[test]
+    fn iso_2022_jp_part_in_a_multipart_without_charset_still_reads() {
+        let mut raw = b"From: a@example.com\r\n\
+Subject: t\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+--b\r\n\
+Content-Type: text/plain\r\n\
+Content-Transfer-Encoding: 7bit\r\n\r\n"
+            .to_vec();
+        raw.extend_from_slice(b"\x1b$B$3$l$OK\\J8$G$9!#\x1b(B\r\n");
+        raw.extend_from_slice(b"--b--\r\n");
+        let m = parse_message(&raw).expect("parses");
+        assert!(m.body_text.contains("本文"), "body was {:?}", m.body_text);
+    }
+
+    #[test]
+    fn plain_ascii_without_a_charset_is_not_taken_for_iso_2022_jp() {
+        let raw = b"From: a@example.com\r\nSubject: t\r\n\r\nplain ascii body\r\n";
+        let m = parse_message(raw).expect("parses");
+        assert!(
+            m.body_text.contains("plain ascii body"),
+            "body was {:?}",
+            m.body_text
+        );
+    }
+
+    /// A `?` in a decoded display name is the sender's, not a decode failure.
+    #[test]
+    fn a_question_mark_in_the_decoded_from_name_is_kept() {
+        let raw = b"From: =?ISO-2022-JP?B?GyRCMnE1RCRON28bKEI/?= <sender@example.jp>\r\n\
+Subject: t\r\n\r\nbody\r\n";
+        let m = parse_message(raw).expect("parses");
+        assert_eq!(m.from_display.as_deref(), Some("会議の件?"));
     }
 
     #[test]
